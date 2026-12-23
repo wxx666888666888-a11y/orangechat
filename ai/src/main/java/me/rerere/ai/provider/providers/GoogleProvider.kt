@@ -1,4 +1,4 @@
-﻿/*
+/*
  * 橘瓣 OrangeChat
  * 衍生自 RikkaHub (https://github.com/rikkahub/rikkahub)，原作者 RE
  * 本项目基于 GNU AGPL v3 开源，详见根目录 LICENSE 文件
@@ -86,8 +86,9 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
     }
 
     private fun buildUrl(providerSetting: ProviderSetting.Google, path: String): HttpUrl {
+        val cleanBase = providerSetting.baseUrl.trim().trimEnd('/')
         return if (!providerSetting.vertexAI) {
-            "${providerSetting.baseUrl}/$path".toHttpUrl()
+            "$cleanBase/$path".toHttpUrl()
         } else if (providerSetting.useServiceAccount) {
             "https://aiplatform.googleapis.com/v1/projects/${providerSetting.projectId}/locations/${providerSetting.location}/$path".toHttpUrl()
         } else {
@@ -140,23 +141,27 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
                 models.mapNotNull {
                     val modelObject = it.jsonObject
+                    val methods = modelObject["supportedGenerationMethods"]?.jsonArray
+                        ?.mapNotNull { m -> m.jsonPrimitiveOrNull?.contentOrNull } ?: emptyList()
 
-                    // 忽略非chat/embedding模型
-                    val supportedGenerationMethods =
-                        modelObject["supportedGenerationMethods"]!!.jsonArray
-                            .map { method -> method.jsonPrimitive.content }
-                    if ("generateContent" !in supportedGenerationMethods && "embedContent" !in supportedGenerationMethods) {
+                    if (methods.isNotEmpty() && "generateContent" !in methods && "embedContent" !in methods) {
                         return@mapNotNull null
                     }
 
+                    val name = modelObject["name"]?.jsonPrimitiveOrNull?.contentOrNull ?: return@mapNotNull null
+                    val modelId = name.substringAfter("/")
+                    val displayName = modelObject["displayName"]?.jsonPrimitiveOrNull?.contentOrNull ?: modelId
+
                     Model(
-                        modelId = modelObject["name"]!!.jsonPrimitive.content.substringAfter("/"),
-                        displayName = modelObject["displayName"]!!.jsonPrimitive.content,
-                        type = if ("generateContent" in supportedGenerationMethods) ModelType.CHAT else ModelType.EMBEDDING,
+                        modelId = modelId,
+                        displayName = displayName,
+                        type = if ("embedContent" in methods && "generateContent" !in methods) ModelType.EMBEDDING else ModelType.CHAT,
                     )
                 }
             } else {
-                emptyList()
+                val err = response.body?.string() ?: ""
+                Log.e(TAG, "listModels failed: ${response.code} $err")
+                error("HTTP ${response.code}: $err")
             }
         }
 
