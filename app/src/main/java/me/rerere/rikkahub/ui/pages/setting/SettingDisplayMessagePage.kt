@@ -11,8 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
@@ -27,6 +25,26 @@ import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.plus
 import org.koin.androidx.compose.koinViewModel
 
+private val RETRYABLE_ERROR_OPTIONS = listOf(
+    "408" to "408 请求超时",
+    "409" to "409 冲突",
+    "429" to "429 限流/频繁",
+    "500" to "500 内部错误",
+    "502" to "502 网关错误",
+    "503" to "503 服务不可用",
+    "504" to "504 网关超时",
+    "520" to "520 未知错误",
+    "522" to "522 连接超时",
+    "524" to "524 响应超时",
+    "timeout" to "Timeout 超时",
+    "connection" to "Connection 断连",
+    "eof" to "EOF 意外断流",
+    "reset" to "Reset 连接重置",
+    "overloaded" to "Overloaded 过载",
+    "rate_limit" to "Rate Limit 限速",
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingDisplayMessagePage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -192,7 +210,7 @@ fun SettingDisplayMessagePage(vm: SettingVM = koinViewModel()) {
                         supportingContent = {
                             val pct = (ds.thinkingFontSizeRatio * 100).roundToInt()
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(onClick = { update(ds.copy(thinkingFontSizeRatio = ((pct - 1).coerceIn(50, 200)) / 100f)) }) { Text("-1%") }
+                                TextButton(onClick = { update(ds.thinkingFontSizeRatio = ((pct - 1).coerceIn(50, 200)) / 100f) }) { Text("-1%") }
                                 Slider(
                                     value = ds.thinkingFontSizeRatio,
                                     onValueChange = { update(ds.copy(thinkingFontSizeRatio = (it * 100).roundToInt() / 100f)) },
@@ -227,6 +245,105 @@ fun SettingDisplayMessagePage(vm: SettingVM = koinViewModel()) {
                             }
                         }
                     )
+                }
+            }
+
+            item {
+                CardGroup(modifier = Modifier.padding(horizontal = 8.dp), title = { Text("重新生成与多版本") }) {
+                    item(
+                        headlineContent = { Text("重新生成保留旧版本") },
+                        supportingContent = { Text("开启后重新生成会保留之前的回答，消息下方用左右箭头来回切换；关闭则恢复原版覆盖") },
+                        trailingContent = {
+                            Switch(
+                                checked = ds.keepMultipleRegenerateVersions,
+                                onCheckedChange = { update(ds.copy(keepMultipleRegenerateVersions = it)) }
+                            )
+                        }
+                    )
+                }
+            }
+
+            item {
+                CardGroup(modifier = Modifier.padding(horizontal = 8.dp), title = { Text("报错自动重试") }) {
+                    item(
+                        headlineContent = { Text("启用自动重试") },
+                        supportingContent = { Text("遇到下方勾选的临时报错时自动等待重试；余额不足、401/403等鉴权错误不会重试") },
+                        trailingContent = {
+                            Switch(
+                                checked = ds.autoRetryEnabled,
+                                onCheckedChange = { update(ds.copy(autoRetryEnabled = it)) }
+                            )
+                        }
+                    )
+                    if (ds.autoRetryEnabled) {
+                        val attemptOptions = listOf(1, 2, 3, 5, 10)
+                        item(
+                            headlineContent = { Text("最大重试次数") },
+                            supportingContent = {
+                                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                                    attemptOptions.forEachIndexed { idx, count ->
+                                        SegmentedButton(
+                                            selected = ds.autoRetryMaxAttempts == count,
+                                            onClick = { update(ds.copy(autoRetryMaxAttempts = count)) },
+                                            shape = SegmentedButtonDefaults.itemShape(idx, attemptOptions.size)
+                                        ) { Text("${count}次") }
+                                    }
+                                }
+                            }
+                        )
+                        val delayOptions = listOf(2, 5, 10, 30)
+                        item(
+                            headlineContent = { Text("重试间隔（可微调）") },
+                            supportingContent = {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                                        delayOptions.forEachIndexed { idx, sec ->
+                                            SegmentedButton(
+                                                selected = ds.autoRetryDelaySeconds == sec,
+                                                onClick = { update(ds.copy(autoRetryDelaySeconds = sec)) },
+                                                shape = SegmentedButtonDefaults.itemShape(idx, delayOptions.size)
+                                            ) { Text("${sec}秒") }
+                                        }
+                                    }
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Slider(
+                                            value = ds.autoRetryDelaySeconds.toFloat(),
+                                            onValueChange = { update(ds.copy(autoRetryDelaySeconds = it.roundToInt().coerceIn(1, 60))) },
+                                            valueRange = 1f..60f,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text("${ds.autoRetryDelaySeconds}秒")
+                                    }
+                                }
+                            }
+                        )
+                        item(
+                            headlineContent = { Text("触发重试的报错类型") },
+                            supportingContent = {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    RETRYABLE_ERROR_OPTIONS.forEach { (code, label) ->
+                                        val selected = ds.autoRetryErrorCodes.any { it.equals(code, ignoreCase = true) }
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = {
+                                                val next = if (selected) {
+                                                    ds.autoRetryErrorCodes.filterNot { it.equals(code, ignoreCase = true) }
+                                                } else {
+                                                    ds.autoRetryErrorCodes + code
+                                                }
+                                                update(ds.copy(autoRetryErrorCodes = next))
+                                            },
+                                            label = { Text(label) }
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
