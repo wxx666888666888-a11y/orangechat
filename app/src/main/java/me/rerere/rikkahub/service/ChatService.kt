@@ -68,6 +68,7 @@ import kotlin.uuid.Uuid
 
 private const val TAG = "ChatService"
 const val COMPRESS_DIVIDER_TAG = "━━━ ✂️ 上下文摘要分割线"
+private const val COOKIE_TOKEN = "\uD83C\uDF6A"
 private val JUMP_TOKEN = "[" + "JUMP" + "]"
 private val JUMP_REGEX = Regex("\\[" + "JUMP" + "\\]", RegexOption.IGNORE_CASE)
 
@@ -374,7 +375,7 @@ class ChatService(
         }
     }
 
-private suspend fun appendProactiveAiMessageUnderLock(
+    private suspend fun appendProactiveAiMessageUnderLock(
         conversationId: Uuid,
         aiMessage: UIMessage
     ) {
@@ -389,16 +390,16 @@ private suspend fun appendProactiveAiMessageUnderLock(
                 return
             }
 
-            // 1. 截断第一个🍪之前可能漏出的思考链，保留开头唯一一个🍪，抹掉后面多余的🍪
+            // 1. 截断第一个标记之前可能漏出的思考链，保留开头唯一一个，抹掉后面多余的
             val cleanedParts = aiMessage.parts.mapIndexed { index, part ->
                 if (part is UIMessagePart.Text) {
-                    val afterFirstCookie = if (part.text.contains("🍪")) {
-                        part.text.substringAfter("🍪")
+                    val afterFirstCookie = if (part.text.contains(COOKIE_TOKEN)) {
+                        part.text.substringAfter(COOKIE_TOKEN)
                     } else {
                         part.text
                     }
-                    val cleanBody = afterFirstCookie.replace("🍪", "").trimStart()
-                    val finalTxt = if (index == 0) "🍪$cleanBody" else cleanBody
+                    val cleanBody = afterFirstCookie.replace(COOKIE_TOKEN, "").trimStart()
+                    val finalTxt = if (index == 0) "$COOKIE_TOKEN$cleanBody" else cleanBody
                     part.copy(text = finalTxt)
                 } else {
                     part
@@ -406,7 +407,7 @@ private suspend fun appendProactiveAiMessageUnderLock(
             }
             val cleanedAiMessage = aiMessage.copy(parts = cleanedParts)
 
-            // 2. 插入你的 "☆" 消息做物理隔离
+            // 2. 插入 "☆" 消息做物理隔离
             val gapMsg = UIMessage(
                 role = MessageRole.USER,
                 parts = listOf(UIMessagePart.Text("☆"))
@@ -423,7 +424,8 @@ private suspend fun appendProactiveAiMessageUnderLock(
             updateConversation(conversationId, updated)
             saveConversation(conversationId, updated)
         }
-}
+    }
+
     fun notifyVoiceCallDeclined(conversationId: Uuid) {
         appScope.launch(Dispatchers.IO) {
             try {
@@ -512,10 +514,27 @@ private suspend fun appendProactiveAiMessageUnderLock(
                     handleMessageComplete(conversationId)
                 } else {
                     if (regenerateAssistantMsg) {
+                        val settings = settingsStore.settingsFlow.first()
+                        val keepMulti = settings.displaySetting.keepMultipleRegenerateVersions
                         val conversation = session.state.value
                         val node = conversation.getMessageNodeByMessage(message)
                         val nodeIndex = conversation.messageNodes.indexOf(node)
-                        handleMessageComplete(conversationId, messageRange = 0..<nodeIndex)
+                        if (keepMulti && node != null && nodeIndex >= 0 && node.messages.isNotEmpty()) {
+                            val placeholder = UIMessage(role = MessageRole.ASSISTANT, parts = emptyList())
+                            val updatedNode = node.copy(
+                                messages = node.messages + placeholder,
+                                selectIndex = node.messages.size
+                            )
+                            val updatedNodes = conversation.messageNodes.toMutableList().apply {
+                                set(nodeIndex, updatedNode)
+                            }
+                            session.saveMutex.withLock {
+                                saveConversation(conversationId, conversation.copy(messageNodes = updatedNodes))
+                            }
+                            handleMessageComplete(conversationId, messageRange = 0..<nodeIndex)
+                        } else {
+                            handleMessageComplete(conversationId, messageRange = 0..<nodeIndex)
+                        }
                     } else {
                         session.saveMutex.withLock { saveConversation(conversationId, session.state.value) }
                     }
@@ -606,37 +625,37 @@ private suspend fun appendProactiveAiMessageUnderLock(
                 if (messageRange != null) it.subList(messageRange.start, messageRange.endInclusive + 1) else it
             }
             val dividerIdx = allCurrentMessages.indexOfLast { msg ->
-    msg.parts.any { it is UIMessagePart.Text && it.text.contains(COMPRESS_DIVIDER_TAG) }
-}
-val preservedPrefix = if (dividerIdx > 0) allCurrentMessages.subList(0, dividerIdx) else emptyList()
-val rawActiveMessages = if (dividerIdx >= 0) allCurrentMessages.subList(dividerIdx, allCurrentMessages.size) else allCurrentMessages
-val activeMessages = mutableListOf<UIMessage>()
-for (msg in rawActiveMessages) {
-    val processedMsg = if (msg.role == MessageRole.ASSISTANT) {
-        var hasCookie = false
-        msg.copy(parts = msg.parts.map { part ->
-            if (part is UIMessagePart.Text) {
-                val afterFirst = if (part.text.contains("🍪")) {
-                    part.text.substringAfter("🍪")
-                } else {
-                    part.text
-                }
-                val cleanBody = afterFirst.replace("🍪", "").trimStart()
-                if (!hasCookie) {
-                    hasCookie = true
-                    part.copy(text = "🍪$cleanBody")
-                } else {
-                    part.copy(text = cleanBody)
-                }
-            } else part
-        })
-    } else msg
+                msg.parts.any { it is UIMessagePart.Text && it.text.contains(COMPRESS_DIVIDER_TAG) }
+            }
+            val preservedPrefix = if (dividerIdx > 0) allCurrentMessages.subList(0, dividerIdx) else emptyList()
+            val rawActiveMessages = if (dividerIdx >= 0) allCurrentMessages.subList(dividerIdx, allCurrentMessages.size) else allCurrentMessages
+            val activeMessages = mutableListOf<UIMessage>()
+            for (msg in rawActiveMessages) {
+                val processedMsg = if (msg.role == MessageRole.ASSISTANT) {
+                    var hasCookie = false
+                    msg.copy(parts = msg.parts.map { part ->
+                        if (part is UIMessagePart.Text) {
+                            val afterFirst = if (part.text.contains(COOKIE_TOKEN)) {
+                                part.text.substringAfter(COOKIE_TOKEN)
+                            } else {
+                                part.text
+                            }
+                            val cleanBody = afterFirst.replace(COOKIE_TOKEN, "").trimStart()
+                            if (!hasCookie) {
+                                hasCookie = true
+                                part.copy(text = "$COOKIE_TOKEN$cleanBody")
+                            } else {
+                                part.copy(text = cleanBody)
+                            }
+                        } else part
+                    })
+                } else msg
 
-    if (activeMessages.isNotEmpty() && activeMessages.last().role == MessageRole.ASSISTANT && processedMsg.role == MessageRole.ASSISTANT) {
-        activeMessages.add(UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("☆"))))
-    }
-    activeMessages.add(processedMsg)
-}
+                if (activeMessages.isNotEmpty() && activeMessages.last().role == MessageRole.ASSISTANT && processedMsg.role == MessageRole.ASSISTANT) {
+                    activeMessages.add(UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("☆"))))
+                }
+                activeMessages.add(processedMsg)
+            }
             generationHandler.generateText(
                 settings = settings,
                 model = model,
