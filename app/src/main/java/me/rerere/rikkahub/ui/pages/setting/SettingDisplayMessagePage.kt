@@ -210,7 +210,7 @@ fun SettingDisplayMessagePage(vm: SettingVM = koinViewModel()) {
                         supportingContent = {
                             val pct = (ds.thinkingFontSizeRatio * 100).roundToInt()
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(onClick = { update(ds.thinkingFontSizeRatio = ((pct - 1).coerceIn(50, 200)) / 100f) }) { Text("-1%") }
+                                TextButton(onClick = { update(ds.copy(thinkingFontSizeRatio = ((pct - 1).coerceIn(50, 200)) / 100f)) }) { Text("-1%") }
                                 Slider(
                                     value = ds.thinkingFontSizeRatio,
                                     onValueChange = { update(ds.copy(thinkingFontSizeRatio = (it * 100).roundToInt() / 100f)) },
