@@ -483,6 +483,16 @@ data class DisplaySetting(
     val wallpaperBlurRadius: Float = 0f,             // 6. 聊天自定义壁纸磨砂模糊半径 (0~20dp)
     val softDustyPinkDanger: Boolean = true,         // 7. 删除键与停止生成键刺眼红替换为柔和低饱和豆沙淡粉
     val skipRegenerateConfirm: Boolean = true,       // 8. 重新生成免二次确认弹窗
+    // 9. 重新生成保留多版本开关
+    val keepMultipleRegenerateVersions: Boolean = true,
+    // 10. 自动重试配置
+    val autoRetryEnabled: Boolean = true,
+    val autoRetryMaxAttempts: Int = 3,
+    val autoRetryDelaySeconds: Int = 5,
+    val autoRetryErrorCodes: List<String> = listOf(
+        "408", "409", "429", "500", "502", "503", "504",
+        "timeout", "connection", "eof", "reset", "overloaded", "rate_limit"
+    ),
 )
 
 @Serializable
