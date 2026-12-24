@@ -407,14 +407,16 @@ class ChatService(
             }
             val cleanedAiMessage = aiMessage.copy(parts = cleanedParts)
 
-            // 2. 插入 "☆" 消息做物理隔离
+            // 2. 插入 "☆" 消息做物理隔离（上一条已是用户消息时不重复插入）
             val gapMsg = UIMessage(
                 role = MessageRole.USER,
                 parts = listOf(UIMessagePart.Text("☆"))
             )
             val newNodes = buildList {
                 addAll(currentConversation.messageNodes)
-                add(gapMsg.toMessageNode())
+                if (currentConversation.messageNodes.lastOrNull()?.role != MessageRole.USER) {
+                    add(gapMsg.toMessageNode())
+                }
                 add(cleanedAiMessage.toMessageNode())
             }
             val updated = currentConversation.copy(
@@ -519,21 +521,14 @@ class ChatService(
                         val conversation = session.state.value
                         val node = conversation.getMessageNodeByMessage(message)
                         val nodeIndex = conversation.messageNodes.indexOf(node)
-                        if (keepMulti && node != null && nodeIndex >= 0 && node.messages.isNotEmpty()) {
-                            val placeholder = UIMessage(role = MessageRole.ASSISTANT, parts = emptyList())
-                            val updatedNode = node.copy(
-                                messages = node.messages + placeholder,
-                                selectIndex = node.messages.size
+                        if (node != null && nodeIndex >= 0) {
+                            handleMessageComplete(
+                                conversationId = conversationId,
+                                messageRange = 0..<nodeIndex,
+                                replaceTargetNodeId = if (!keepMulti) node.id else null,
+                                replaceOldMessageId = if (!keepMulti) message.id else null,
+                                existingNodeMessageIds = if (!keepMulti) node.messages.map { it.id }.toSet() else emptySet(),
                             )
-                            val updatedNodes = conversation.messageNodes.toMutableList().apply {
-                                set(nodeIndex, updatedNode)
-                            }
-                            session.saveMutex.withLock {
-                                saveConversation(conversationId, conversation.copy(messageNodes = updatedNodes))
-                            }
-                            handleMessageComplete(conversationId, messageRange = 0..<nodeIndex)
-                        } else {
-                            handleMessageComplete(conversationId, messageRange = 0..<nodeIndex)
                         }
                     } else {
                         session.saveMutex.withLock { saveConversation(conversationId, session.state.value) }
@@ -593,7 +588,13 @@ class ChatService(
         return if (idx >= 0) messages.subList(idx, messages.size) else messages
     }
 
-    private suspend fun handleMessageComplete(conversationId: Uuid, messageRange: ClosedRange<Int>? = null) {
+    private suspend fun handleMessageComplete(
+        conversationId: Uuid,
+        messageRange: ClosedRange<Int>? = null,
+        replaceTargetNodeId: Uuid? = null,
+        replaceOldMessageId: Uuid? = null,
+        existingNodeMessageIds: Set<Uuid> = emptySet(),
+    ) {
         val settings = settingsStore.settingsFlow.first()
         val initialConversation = getConversationFlow(conversationId).value
         val assistant = settings.getAssistantById(initialConversation.assistantId) ?: settings.getCurrentAssistant()
@@ -629,6 +630,7 @@ class ChatService(
             }
             val preservedPrefix = if (dividerIdx > 0) allCurrentMessages.subList(0, dividerIdx) else emptyList()
             val rawActiveMessages = if (dividerIdx >= 0) allCurrentMessages.subList(dividerIdx, allCurrentMessages.size) else allCurrentMessages
+            val syntheticGapIds = mutableSetOf<Uuid>()
             val activeMessages = mutableListOf<UIMessage>()
             for (msg in rawActiveMessages) {
                 val processedMsg = if (msg.role == MessageRole.ASSISTANT) {
@@ -652,7 +654,9 @@ class ChatService(
                 } else msg
 
                 if (activeMessages.isNotEmpty() && activeMessages.last().role == MessageRole.ASSISTANT && processedMsg.role == MessageRole.ASSISTANT) {
-                    activeMessages.add(UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("☆"))))
+                    val gapMsg = UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("☆")))
+                    syntheticGapIds.add(gapMsg.id)
+                    activeMessages.add(gapMsg)
                 }
                 activeMessages.add(processedMsg)
             }
@@ -716,8 +720,36 @@ class ChatService(
             }.collect { chunk ->
                 when (chunk) {
                     is GenerationChunk.Messages -> {
-                        val merged = if (preservedPrefix.isNotEmpty()) preservedPrefix + chunk.messages else chunk.messages
-                        val updatedConversation = getConversationFlow(conversationId).value.updateCurrentMessages(merged)
+                        val cleanChunkMessages = if (syntheticGapIds.isEmpty()) {
+                            chunk.messages
+                        } else {
+                            chunk.messages.filterNot { it.id in syntheticGapIds }
+                        }
+                        val merged = if (preservedPrefix.isNotEmpty()) preservedPrefix + cleanChunkMessages else cleanChunkMessages
+                        var updatedConversation = getConversationFlow(conversationId).value.updateCurrentMessages(merged)
+                        if (replaceTargetNodeId != null && replaceOldMessageId != null) {
+                            updatedConversation = updatedConversation.copy(
+                                messageNodes = updatedConversation.messageNodes.map { node ->
+                                    if (node.id != replaceTargetNodeId) {
+                                        node
+                                    } else {
+                                        val hasNewVersion = node.messages.any { it.id !in existingNodeMessageIds }
+                                        if (!hasNewVersion) {
+                                            node
+                                        } else {
+                                            val filtered = node.messages.filterNot { it.id == replaceOldMessageId }
+                                            if (filtered.isEmpty()) {
+                                                node
+                                            } else {
+                                                val selectedId = node.messages.getOrNull(node.selectIndex)?.id
+                                                val newSelectIndex = filtered.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 } ?: filtered.lastIndex
+                                                node.copy(messages = filtered, selectIndex = newSelectIndex)
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                        }
                         updateConversation(conversationId, updatedConversation)
 
                         if (!isForeground.value && settings.displaySetting.enableNotificationOnMessageGeneration && settings.displaySetting.enableLiveUpdateNotification) {
